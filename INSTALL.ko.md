@@ -65,6 +65,25 @@ sentry check-model
 
 토큰을 바꾸려면 Sentry를 중지하고 BotFather에서 기존 토큰을 취소한 뒤 새 토큰을 발급받으세요. `pair-bot`과 `test-bot`을 다시 실행하고 감시를 끈 상태로 시작합니다. 봇이나 수신 채팅을 바꿔도 이전 전송 대기열은 새 채팅으로 넘어가지 않습니다. 연결된 봇은 외출로 Sentry가 켜지면 `Sentry activated`, 귀가로 녹화 작업이 종료되면 `Sentry disabled`를 보냅니다. 켜짐 알림은 영상 저장 완료를 뜻하지 않습니다. 로컬 보관 기간 설정은 이미 텔레그램으로 보낸 클립에 적용되지 않습니다.
 
+### 선택 사항: Core ML 사람 감지
+
+macOS 14 이상인 Apple Silicon 맥에서 Sentry는 로컬에서 준비한 Nano 모델을 Core ML의 `CPU_AND_NE` 정책(CPU와 Neural Engine 사용, GPU 제외)으로 불러올 수 있습니다. 위에서 설치한 체크포인트와 RF-DETR 1.8.0 환경은 대체 실행용으로 유지하세요. Sentry를 중지한 상태에서 실행하세요.
+
+```sh
+MODEL_DIR="$HOME/.macbook-sentry/nano-ane"
+NANO_WEIGHTS="$HOME/.macbook-sentry/rf-detr-nano.pth"
+python3.12 -m venv .venv-export
+.venv-export/bin/python -m pip install 'rfdetr[coreml]==1.12.1' 'coremltools==9.0'
+.venv/bin/python -m pip install 'coremltools==9.0'
+.venv-export/bin/python -B prepare_ane.py "$MODEL_DIR" --weights "$NANO_WEIGHTS"
+sentry configure --person-ane "$MODEL_DIR" --person-backend auto
+sentry check-model
+```
+
+준비 과정은 지정된 체크포인트를 검증하고, 배치 크기 1과 입력 크기 384×384로 고정된 FP16 모델을 내보낸 뒤 한 번 컴파일합니다. 빈 이미지에서 사람 감지 결과도 비교합니다. 사람이 들어 있는 로컬 테스트 이미지를 `--image`로 추가하면 감지되는 경우도 확인할 수 있습니다. 같은 체크포인트에서 내보낸 **신뢰할 수 있는** RF-DETR 1.12.1 Nano FP16 Neural Engine `.mlpackage`와 인접한 `.rfdetr.json`이 이미 있다면, 대신 `.venv/bin/python -B prepare_ane.py "$MODEL_DIR" --package "$PACKAGE" --sha256 "$PACKAGE_SHA256"`을 사용하세요. 해시는 신뢰할 수 있는 제작자가 제공한 값을 사용하세요. 메타데이터 파일만으로는 모델의 출처를 확인할 수 없습니다.
+
+준비할 때 모델을 최종 위치에서 한 번 실행해 이후 시작 시 그 결과를 재사용합니다. 디렉터리를 옮기거나 macOS가 캐시를 비우면 첫 로딩이 다시 느려질 수 있습니다. OS나 Core ML 도구를 업데이트한 뒤에는 어느 쪽 Python 환경에서든 `prepare_ane.py "$MODEL_DIR"`를 다시 실행하세요. 캐시가 손상되면 새 디렉터리에서 준비하세요. `check-model`은 카메라를 켜지 않고 선택된 백엔드를 보여 줍니다. Core ML 모델을 사용할 수 없으면 기존 CPU 감지로 돌아갑니다. 직접 되돌리려면 `sentry configure --person-backend cpu`를, GPU에서 PyTorch를 사용해 보려면 `--person-backend mps`를 지정하세요(GPU를 사용할 수 없으면 CPU 사용). Sentry 시작 시에는 모델을 내보내거나 컴파일하지 않습니다. 감지를 끈 상태에서는 이 패키지가 필요하지 않습니다.
+
 ## 3. 아이폰 외출·귀가 자동화
 
 1. 맥과 아이폰에 [Tailscale](https://tailscale.com/download)을 설치하고 같은 소유자 계정으로 로그인하세요. 아이폰이 태그 없는 소유자 기기인지, 네트워크 규칙상 맥에 접근 가능한지, 자동 날짜·시간이 켜져 있는지 확인합니다. 필요하면 MagicDNS와 HTTPS를 켜세요. 연결은 비공개지만 인증서 발급 시 맥의 MagicDNS 이름이 공개 기록에 남을 수 있습니다. 이름 노출이 걱정된다면 기기 이름에 개인정보를 넣지 마세요.

@@ -7,7 +7,7 @@
 - **Local recordings.** Video and sound are saved on the Mac by default. You can use an external drive instead. Recordings are kept for 24 hours from capture by default, and you can change the duration.
 - **Telegram alerts.** Pair a dedicated bot that you create with BotFather. It sends start and stop notices, and when Sentry detects someone, a clip with sound and boxes around detected people. The original recording stays unchanged.
 - **Private live view.** Watch and listen while recording in Safari over Tailscale. A copied link alone doesn't grant access.
-- **On-device detection.** No cloud inference or background AI agent.
+- **On-device detection.** No cloud inference or background AI agent. [Use the Neural Engine](INSTALL.md#optional-core-ml-person-detection) for person detection on a compatible Mac.
 
 ### Telegram alert example
 

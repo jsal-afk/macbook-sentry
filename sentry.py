@@ -276,6 +276,7 @@ def finish_closed_events(config, binding, root, active_session, stop):
 def detect(config, frames, stop, wake, generation):
     from person_detector import PersonGate, PersonModel
     model = PersonModel(config)
+    log('person_backend', backend=model.backend, fallback=model.fallback)
     frames.model_ready()
     pending = {}
     gate = PersonGate()

@@ -50,6 +50,11 @@ def load(path):
     for key in ('ffmpeg', 'ffprobe', 'microphone_capture', 'person_weights'):
         if not isinstance(data.get(key), str) or not Path(data[key]).is_absolute():
             raise ValueError(f'Invalid {key}: expected absolute path')
+    if data.get('person_backend', 'auto') not in ('auto', 'cpu', 'mps'):
+        raise ValueError('Invalid person backend')
+    if 'person_ane' in data and (not isinstance(data['person_ane'], str)
+                                 or not Path(data['person_ane']).is_absolute()):
+        raise ValueError('Invalid prepared model directory: expected absolute path')
     bound = archive.BINDING_FIELDS.intersection(data)
     if bound and (bound not in ({'archive_name', 'archive_owner'}, archive.BINDING_FIELDS)
                   or not all(isinstance(data[k], str) for k in bound)):
@@ -343,6 +348,9 @@ def main(argv=None):
     configure.add_argument('--person-confidence', type=float)
     configure.add_argument('--camera', help='AVFoundation video device name or index')
     configure.add_argument('--detection', choices=('on', 'off'))
+    configure.add_argument('--person-backend', choices=('auto', 'cpu', 'mps'))
+    configure.add_argument('--person-ane', type=lambda value: str(Path(value).expanduser().absolute()),
+                           help='Use a prepared Core ML model directory in auto mode')
     phone = commands.add_parser('phone-setup')
     phone.add_argument('host')
     phone.add_argument('owner')
@@ -383,6 +391,10 @@ def main(argv=None):
                         config[key] = value
                 if args.detection:
                     config['detection'] = args.detection == 'on'
+                if args.person_backend is not None:
+                    config['person_backend'] = args.person_backend
+                if args.person_ane is not None:
+                    config['person_ane'] = args.person_ane
                 if args.camera is not None:
                     if not args.camera or ':' in args.camera or not args.camera.isprintable():
                         raise ValueError('Select a video device name or index without a colon')
@@ -414,8 +426,11 @@ def main(argv=None):
             elif args.command == 'check-model':
                 from PIL import Image
                 from person_detector import PersonModel
-                print('Offline Nano loaded; detections on generated blank frame:',
-                      len(PersonModel(config).detect(Image.new('RGB', (384, 384)))))
+                model = PersonModel(config)
+                print('Person backend:', model.backend)
+                if model.fallback:
+                    print('Fallback:', model.fallback)
+                print('Detections on generated blank frame:', len(model.detect(Image.new('RGB', (384, 384)))))
             elif args.command == 'phone-setup':
                 import secrets
                 if (not HOST.fullmatch(args.host) or not OWNER.fullmatch(args.owner)

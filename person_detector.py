@@ -23,61 +23,111 @@ def no_download(*args, **kwargs):
         raise RuntimeError('RF-DETR tried to fetch weights; runtime downloads are disabled')
 
 
+def offline_environment():
+    os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
+    os.environ.setdefault('OMP_NUM_THREADS', '2')
+    os.environ.setdefault('VECLIB_MAXIMUM_THREADS', '2')
+
+
+def native_model(weights, device):
+    verify_weights(weights)
+    if version('rfdetr') != MODEL_VERSION:
+        raise ValueError('Install the pinned RF-DETR release from INSTALL.md')
+    from rfdetr import RFDETRNano
+    from rfdetr.assets.coco_classes import COCO_CLASSES
+    from rfdetr.models import weights as weight_loader
+
+    # 1.8.0 calls its downloader even for local absolute paths.
+    weight_loader.download_pretrain_weights = no_download
+
+    class OfflineNano(RFDETRNano):
+        def maybe_download_pretrain_weights(self):
+            no_download(str(weights))
+
+    model = OfflineNano(device=device, pretrain_weights=str(weights))
+    model.optimize_for_inference(compile=False)
+    if COCO_CLASSES[1] != 'person':
+        raise RuntimeError('Unexpected RF-DETR person label mapping')
+    return model
+
+
+def format_boxes(boxes, scores, width, height):
+    return [
+        {'xyxy': [max(0, int(x1)), max(0, int(y1)), min(width-1, int(x2)), min(height-1, int(y2))],
+         'confidence': float(score)}
+        for (x1, y1, x2, y2), score in zip(boxes, scores)
+    ]
+
+
 class PersonModel:
     def __init__(self, config):
-        weights = Path(config['person_weights'])
-        verify_weights(weights)
-        if version('rfdetr') != MODEL_VERSION:
-            raise ValueError('Install the pinned RF-DETR release from INSTALL.md')
-        os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
-        os.environ['HF_HUB_OFFLINE'] = '1'
-        os.environ['TRANSFORMERS_OFFLINE'] = '1'
-        os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
-        os.environ.setdefault('OMP_NUM_THREADS', '2')
-        os.environ.setdefault('VECLIB_MAXIMUM_THREADS', '2')
-        import cv2
-        import numpy as np
-        from PIL import Image
-        from rfdetr import RFDETRNano
-        from rfdetr.assets.coco_classes import COCO_CLASSES
-        from rfdetr.models import weights as weight_loader
-
-        # 1.8.0 calls its downloader even for local absolute paths. Keep the
-        # guarded local read but make every fallback inside the loader fail.
-        weight_loader.download_pretrain_weights = no_download
-
-        class OfflineNano(RFDETRNano):
-            def maybe_download_pretrain_weights(self):
-                no_download(str(weights))
-
-        cv2.setNumThreads(1)
-        self.cv, self.np, self.image = cv2, np, Image
         self.ffmpeg = config['ffmpeg']
         self.confidence = config.get('person_confidence', .45)
-        self.model = OfflineNano(device='cpu', pretrain_weights=str(weights))
-        self.model.optimize_for_inference(compile=False)
-        if COCO_CLASSES[1] != 'person':
-            raise RuntimeError('Unexpected RF-DETR person label mapping')
+        offline_environment()
+        self.ane = None
+        self.fallback = None
+        self.backend = config.get('person_backend', 'auto')
+        if self.backend == 'auto':
+            self.backend = 'cpu'  # Released 1.8.0 lane defaults to CPU.
+            if root := config.get('person_ane'):
+                from ane_detector import NanoANE
+                try:
+                    self.ane = NanoANE.load(Path(root), self.confidence)
+                except Exception as exc:
+                    # Native Core ML can raise a plain Exception. Report a reason
+                    # without echoing artifact paths or model-provided text.
+                    self.fallback = 'Core ML unavailable (' + type(exc).__name__ + ')'
+                else:
+                    self.backend = self.ane.backend
+                    return
+        if self.backend == 'mps':
+            import torch
+
+            if not torch.backends.mps.is_available():
+                self.backend, self.fallback = 'cpu', 'MPS unavailable'
+        weights = Path(config['person_weights'])
+        try:
+            self.model = native_model(weights, self.backend)
+        except RuntimeError:
+            if self.backend != 'mps':
+                raise
+            self.backend, self.fallback = 'cpu', 'MPS initialization failed'
+            self.model = native_model(weights, self.backend)
+        import numpy as np
+        from PIL import Image
+
+        self.np, self.image = np, Image
 
     def detect_rgb(self, data, width, height):
+        if self.ane is not None:
+            pixels = self.ane.np.frombuffer(data, dtype=self.ane.np.uint8).reshape(height, width, 3)
+            return self.detect_array(pixels)
         pixels = self.np.frombuffer(data, dtype=self.np.uint8).reshape(height, width, 3)
         return self.detect(self.image.fromarray(pixels))
 
     def detect(self, image):
+        if self.ane is not None:
+            return self.detect_array(self.ane.np.asarray(image.convert('RGB') if image.mode != 'RGB' else image))
         width, height = image.size
         result = self.model.predict(image, threshold=self.confidence)
-        boxes = []
-        for box, score, label in zip(result.xyxy, result.confidence, result.class_id):
-            if int(label) != 1:
-                continue
-            x1, y1, x2, y2 = box
-            boxes.append({'xyxy': [max(0,int(x1)),max(0,int(y1)),min(width-1,int(x2)),min(height-1,int(y2))],
-                          'confidence': float(score)})
-        return boxes
+        people = result.class_id == 1
+        return format_boxes(result.xyxy[people], result.confidence[people], width, height)
+
+    def detect_array(self, pixels):
+        boxes, scores = self.ane.rows(pixels)
+        return format_boxes(boxes, scores, pixels.shape[1], pixels.shape[0])
 
     def annotate(self, source, output):
-        return annotate(source, output, self.cv, self.ffmpeg,
-                        lambda frame: self.detect(self.image.fromarray(self.cv.cvtColor(frame, self.cv.COLOR_BGR2RGB))))
+        import cv2
+
+        cv2.setNumThreads(1)
+        if self.ane is not None:
+            return annotate(source, output, cv2, self.ffmpeg, lambda frame: self.detect_array(frame[:, :, ::-1]))
+        return annotate(source, output, cv2, self.ffmpeg,
+                        lambda frame: self.detect(self.image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))))
 
 
 class PersonGate:

@@ -61,6 +61,25 @@ This is the [RF-DETR 1.8.0 Nano COCO checkpoint](https://github.com/roboflow/rf-
 
 Run `sentry test-bot` to receive text and an MP4 test pattern with a tone (no camera); check both in that one chat and play the video. Enable detection with `sentry configure --detection on`. To rotate a token, stop, revoke/regenerate in BotFather, repeat `pair-bot` and `test-bot`, then restart unarmed. A changed bot or recipient does not inherit queued deliveries. `sentry configure --detection off` returns to clean A/V only. A paired bot sends `Sentry activated` when Sentry starts on Away and `Sentry disabled` when the recording worker has stopped on Home. Activation does not mean a file has already been written. Local retention does not delete clips already sent to Telegram.
 
+### Optional: Core ML person detection
+
+On Apple silicon with macOS 14 or newer, Sentry can load a locally prepared Nano model with Core ML's `CPU_AND_NE` policy (CPU and Neural Engine, not GPU). Keep the checkpoint and RF-DETR 1.8.0 environment above for fallback. With Sentry stopped, run:
+
+```sh
+MODEL_DIR="$HOME/.macbook-sentry/nano-ane"
+NANO_WEIGHTS="$HOME/.macbook-sentry/rf-detr-nano.pth"
+python3.12 -m venv .venv-export
+.venv-export/bin/python -m pip install 'rfdetr[coreml]==1.12.1' 'coremltools==9.0'
+.venv/bin/python -m pip install 'coremltools==9.0'
+.venv-export/bin/python -B prepare_ane.py "$MODEL_DIR" --weights "$NANO_WEIGHTS"
+sentry configure --person-ane "$MODEL_DIR" --person-backend auto
+sentry check-model
+```
+
+Preparation checks the pinned checkpoint, exports fixed batch-1 384×384 FP16, compiles once, and compares person detections on a blank image. Add `--image` with a local test image containing a person to check a positive case. If you already have a **trusted** RF-DETR 1.12.1 Nano FP16 Neural Engine `.mlpackage` from the same checkpoint and its adjacent `.rfdetr.json`, use `.venv/bin/python -B prepare_ane.py "$MODEL_DIR" --package "$PACKAGE" --sha256 "$PACKAGE_SHA256"` instead. Use the artifact digest from the trusted producer; the sidecar alone does not authenticate an artifact.
+
+Preparation runs the first Core ML prediction at the final model location so Sentry can reuse the cached work on later starts. A first load can be slower after moving the directory or if macOS clears its cache. Rerun `prepare_ane.py "$MODEL_DIR"` with either Python after an OS or Core ML tools update. If the cache is damaged, prepare into a new directory. `check-model` shows the selected backend without opening the camera. An unavailable Core ML model falls back to the original CPU detector; use `sentry configure --person-backend cpu` to switch back, or `--person-backend mps` to try PyTorch on the GPU (CPU if unavailable). No export or compilation runs at Sentry launch. Detection-off setups need none of these packages.
+
 ## 3. iPhone automation
 
 1. Install [Tailscale](https://tailscale.com/download) on the Mac and the iPhone. Sign in on both as the owner; confirm the phone uses an untagged owner device, can reach the Mac under your tailnet rules, and has automatic date/time enabled. Enable MagicDNS and HTTPS in Tailscale if you agree to the certificate tradeoff: a certificate may publicly log the Mac's MagicDNS name, even though requests are private. Use a non-identifying device name if that matters to you.
